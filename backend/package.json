@@ -1,20 +1,27 @@
 {
-  "name": "backend",
-  "version": "1.0.0",
+  "name": "splitsense-backend",
+  "version": "2.0.0",
+  "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node index.js",
-    "dev": "nodemon index.js"
+    "dev": "node --watch index.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
-  "keywords": [],
+  "keywords": ["expense-splitting", "debt-simplification", "sqlite", "express", "rest-api"],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "Ledger-sourced expense splitting and minimum cash flow debt simplification API",
   "dependencies": {
+    "better-sqlite3": "^13.2.0",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
-    "path": "^0.12.7"
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2",
+    "vitest": "^5.1.2"
   }
 }

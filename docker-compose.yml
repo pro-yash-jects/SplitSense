@@ -1,0 +1,30 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - '3001:3001'
+    environment:
+      - PORT=3001
+      - FRONTEND=http://localhost:8080,http://localhost:5173
+      - DB_PATH=/app/data/splitsense.sqlite
+      - SEED_DEMO=true
+    volumes:
+      - splitsense_data:/app/data
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:3001/api/v1/health']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - '8080:80'
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  splitsense_data:

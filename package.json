@@ -1,0 +1,16 @@
+{
+  "name": "splitsense",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ledger-sourced group expense splitting and minimum cash flow debt simplification engine",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev": "node scripts/dev.mjs",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "test": "npm --prefix backend test && npm --prefix frontend test",
+    "lint": "npm --prefix frontend run lint",
+    "build": "npm --prefix frontend run build"
+  }
+}
