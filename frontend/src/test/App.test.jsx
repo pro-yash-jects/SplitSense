@@ -8,22 +8,42 @@ vi.mock('../api/client.js', () => ({
   api: {
     getHealth: vi.fn(),
     getMetadata: vi.fn(),
+    getMe: vi.fn(),
+    register: vi.fn(),
+    login: vi.fn(),
+    loginDemo: vi.fn(),
+    logout: vi.fn(),
     listGroups: vi.fn(),
     getGroupDashboard: vi.fn(),
     createGroup: vi.fn(),
+    joinGroup: vi.fn(),
+    rotateInviteCode: vi.fn(),
     updateGroup: vi.fn(),
     deleteGroup: vi.fn(),
     addMember: vi.fn(),
+    updateMemberRole: vi.fn(),
     removeMember: vi.fn(),
     createExpense: vi.fn(),
     updateExpense: vi.fn(),
     deleteExpense: vi.fn(),
     createSettlement: vi.fn(),
     deleteSettlement: vi.fn(),
+    createRecurring: vi.fn(),
+    updateRecurring: vi.fn(),
+    deleteRecurring: vi.fn(),
+    triggerRecurring: vi.fn(),
+    processDueRecurring: vi.fn(),
     getExportCsvUrl: vi.fn((id) => `/api/v1/groups/${id}/export.csv`),
     getOpenApiUrl: vi.fn(() => '/api/v1/openapi.json'),
   },
 }));
+
+const MOCK_USER = {
+  id: 1,
+  name: 'Aarav Mehta',
+  email: 'aarav@splitsense.dev',
+  isDemo: true,
+};
 
 const MOCK_DASHBOARD = {
   group: {
@@ -31,20 +51,28 @@ const MOCK_DASHBOARD = {
     name: 'Lake Tahoe Weekend',
     description: 'Cabin & ski rentals',
     currency: 'USD',
+    inviteCode: 'SS-TAHO-2026',
     currencyConfig: { code: 'USD', symbol: '$', name: 'US Dollar', minorUnitDigits: 2 },
   },
+  myMembership: {
+    memberId: 1,
+    role: 'owner',
+    name: 'Aarav',
+  },
   members: [
-    { id: 1, name: 'Aarav', avatarColor: '#4f46e5' },
-    { id: 2, name: 'Maya', avatarColor: '#0891b2' },
-    { id: 3, name: 'Liam', avatarColor: '#059669' },
+    { id: 1, userId: 1, role: 'owner', name: 'Aarav', avatarColor: '#4f46e5' },
+    { id: 2, userId: 2, role: 'member', name: 'Maya', avatarColor: '#0891b2' },
+    { id: 3, userId: null, role: 'member', name: 'Liam', avatarColor: '#059669' },
   ],
   expenses: [
     {
       id: 10,
       paidByMemberId: 1,
       paidByName: 'Aarav',
+      createdByUserId: 1,
       amountCents: 9000,
       description: 'Cabin deposit',
+      notes: 'Receipt #12',
       category: 'Lodging',
       splitType: 'equal',
       incurredAt: '2026-12-01T12:00:00.000Z',
@@ -56,6 +84,20 @@ const MOCK_DASHBOARD = {
     },
   ],
   settlements: [],
+  recurring: [
+    {
+      id: 5,
+      paidByMemberId: 1,
+      paidByName: 'Aarav',
+      amountCents: 4500,
+      description: 'Cabin Wi-Fi & trash pass',
+      category: 'Utilities & Rent',
+      splitType: 'equal',
+      frequency: 'monthly',
+      nextDueAt: '2026-12-25T12:00:00.000Z',
+      active: true,
+    },
+  ],
   ledger: {
     memberBalances: [
       {
@@ -127,23 +169,53 @@ const MOCK_DASHBOARD = {
   ],
 };
 
-describe('SplitSense App dashboard', () => {
+describe('SplitSense App (Auth + Dashboard)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     api.getHealth.mockResolvedValue({ status: 'ok' });
     api.getMetadata.mockResolvedValue({
       currencies: [{ code: 'USD', symbol: '$', name: 'US Dollar', minorUnitDigits: 2 }],
-      categories: ['Lodging', 'Food & Dining', 'Other'],
+      categories: ['Lodging', 'Food & Dining', 'Utilities & Rent', 'Other'],
       settlementMethods: ['Cash', 'Bank Transfer'],
+      recurringFrequencies: ['weekly', 'biweekly', 'monthly'],
       presets: [],
+      demoEnabled: true,
     });
     api.listGroups.mockResolvedValue({
-      groups: [{ id: 1, name: 'Lake Tahoe Weekend', currency: 'USD' }],
+      groups: [{ id: 1, name: 'Lake Tahoe Weekend', currency: 'USD', myRole: 'owner' }],
     });
     api.getGroupDashboard.mockResolvedValue(MOCK_DASHBOARD);
   });
 
-  it('renders KPI simplification metrics, member balances, and interactive tab navigation', async () => {
+  it('shows sign-in / demo access screen when unauthenticated and logs in via demo persona', async () => {
+    api.getMe.mockResolvedValue({
+      user: null,
+      demoEnabled: true,
+      demoAccounts: [{ key: 'aarav', name: 'Aarav Mehta', email: 'aarav@splitsense.dev', roleLabel: 'Owner' }],
+    });
+    api.loginDemo.mockResolvedValue({ user: MOCK_USER, token: 'mock-jwt' });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /Sign in to SplitSense/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Continue as Aarav Mehta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Lake Tahoe Weekend' })).toBeInTheDocument();
+    });
+  });
+
+  it('renders KPI simplification metrics, invite code, recurring bills, and tab navigation when authenticated', async () => {
+    api.getMe.mockResolvedValue({
+      user: MOCK_USER,
+      demoEnabled: true,
+      demoAccounts: [],
+    });
+
     const user = userEvent.setup();
     render(<App />);
 
@@ -153,6 +225,7 @@ describe('SplitSense App dashboard', () => {
 
     expect(screen.getByText('3 → 2')).toBeInTheDocument();
     expect(screen.getByText('33% fewer transfers')).toBeInTheDocument();
+    expect(screen.getByText('SS-TAHO-2026')).toBeInTheDocument();
 
     // Toggle Raw vs Simplified transfer view
     await user.click(screen.getByRole('button', { name: /Raw \(3\)/i }));
@@ -160,12 +233,16 @@ describe('SplitSense App dashboard', () => {
     await user.click(screen.getByRole('button', { name: /Simplified \(2\)/i }));
 
     // Inspect member balance breakdown
-    await user.click(screen.getByRole('button', { name: /Aarav \+\$60\.00/i }));
+    await user.click(screen.getByRole('button', { name: /Aarav.*\+\$60\.00/i }));
     expect(screen.getByText(/Aarav’s Ledger Breakdown/i)).toBeInTheDocument();
 
     // Switch to Expenses Ledger tab
     await user.click(screen.getByRole('tab', { name: /Expenses Ledger/i }));
     expect(screen.getByText('Cabin deposit')).toBeInTheDocument();
+
+    // Switch to Recurring Bills tab
+    await user.click(screen.getByRole('tab', { name: /Recurring Bills/i }));
+    expect(screen.getByText('Cabin Wi-Fi & trash pass')).toBeInTheDocument();
 
     // Switch to Settlements & Activity tab
     await user.click(screen.getByRole('tab', { name: /Settlements & Activity/i }));

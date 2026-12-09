@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Lock, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { formatCents } from '../utils/currency.js';
 
 const CATEGORY_COLORS = [
@@ -15,6 +15,7 @@ const CATEGORY_COLORS = [
 
 export function ExpenseLedger({
   dashboard,
+  user,
   categories,
   onAddExpense,
   onEditExpense,
@@ -24,9 +25,16 @@ export function ExpenseLedger({
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [payerFilter, setPayerFilter] = useState('ALL');
 
-  const { group, members, expenses, categoryBreakdown } = dashboard;
+  const { group, members, expenses, categoryBreakdown, myMembership } = dashboard;
   const { currency, currencyConfig } = group;
   const digits = currencyConfig?.minorUnitDigits ?? 2;
+
+  const canCreate = myMembership?.role && myMembership.role !== 'viewer';
+  const canModifyExpense = (exp) => {
+    if (!myMembership || myMembership.role === 'viewer') return false;
+    if (myMembership.role === 'owner' || myMembership.role === 'admin') return true;
+    return exp.createdByUserId === user?.id || exp.paidByMemberId === myMembership.memberId;
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -34,7 +42,7 @@ export function ExpenseLedger({
       if (categoryFilter !== 'ALL' && e.category !== categoryFilter) return false;
       if (payerFilter !== 'ALL' && e.paidByMemberId !== Number(payerFilter)) return false;
       if (q) {
-        const hay = `${e.description} ${e.paidByName} ${e.category}`.toLowerCase();
+        const hay = `${e.description} ${e.notes || ''} ${e.paidByName} ${e.category}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -91,10 +99,12 @@ export function ExpenseLedger({
               Showing {filtered.length} of {expenses.length} recorded expenses
             </p>
           </div>
-          <button type="button" className="btn-primary icon-text-btn" onClick={onAddExpense}>
-            <Plus size={16} aria-hidden="true" />
-            <span>Add Expense</span>
-          </button>
+          {canCreate && (
+            <button type="button" className="btn-primary icon-text-btn" onClick={onAddExpense}>
+              <Plus size={16} aria-hidden="true" />
+              <span>Add Expense</span>
+            </button>
+          )}
         </div>
 
         <div role="search" aria-label="Filter expenses" className="filter-bar">
@@ -176,62 +186,76 @@ export function ExpenseLedger({
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((exp) => (
-                  <tr key={exp.id}>
-                    <th scope="row" className="exp-title-cell">
-                      <div className="exp-desc">{exp.description}</div>
-                      <div className="exp-date">
-                        {new Date(exp.incurredAt).toLocaleDateString(undefined, {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
-                      </div>
-                    </th>
-                    <td>
-                      <span className="tag-pill">{exp.category}</span>
-                    </td>
-                    <td>{exp.paidByName}</td>
-                    <td>
-                      <span className="split-pill">
-                        {exp.splitType} · {exp.splits.length}
-                      </span>
-                      <div className="split-summary">
-                        {exp.splits
-                          .map(
-                            (s) =>
-                              `${s.memberName} (${formatCents(s.shareCents, currency, digits)})`,
-                          )
-                          .join(', ')}
-                      </div>
-                    </td>
-                    <td className="num-col tabular-nums amount-cell">
-                      {formatCents(exp.amountCents, currency, digits)}
-                    </td>
-                    <td className="actions-col">
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label={`Edit ${exp.description}`}
-                          title="Edit expense"
-                          onClick={() => onEditExpense(exp)}
-                        >
-                          <Pencil size={15} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn danger-hover"
-                          aria-label={`Delete ${exp.description}`}
-                          title="Delete expense"
-                          onClick={() => onDeleteExpense(exp)}
-                        >
-                          <Trash2 size={15} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {filtered.map((exp) => {
+                  const editable = canModifyExpense(exp);
+                  return (
+                    <tr key={exp.id}>
+                      <th scope="row" className="exp-title-cell">
+                        <div className="exp-desc">{exp.description}</div>
+                        <div className="exp-date">
+                          {new Date(exp.incurredAt).toLocaleDateString(undefined, {
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })}
+                          {exp.notes ? ` · ${exp.notes}` : ''}
+                        </div>
+                      </th>
+                      <td>
+                        <span className="tag-pill">{exp.category}</span>
+                      </td>
+                      <td>{exp.paidByName}</td>
+                      <td>
+                        <span className="split-pill">
+                          {exp.splitType} · {exp.splits.length}
+                        </span>
+                        <div className="split-summary">
+                          {exp.splits
+                            .map(
+                              (s) =>
+                                `${s.memberName} (${formatCents(s.shareCents, currency, digits)})`,
+                            )
+                            .join(', ')}
+                        </div>
+                      </td>
+                      <td className="num-col tabular-nums amount-cell">
+                        {formatCents(exp.amountCents, currency, digits)}
+                      </td>
+                      <td className="actions-col">
+                        {editable ? (
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`Edit ${exp.description}`}
+                              title="Edit expense"
+                              onClick={() => onEditExpense(exp)}
+                            >
+                              <Pencil size={15} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn danger-hover"
+                              aria-label={`Delete ${exp.description}`}
+                              title="Delete expense"
+                              onClick={() => onDeleteExpense(exp)}
+                            >
+                              <Trash2 size={15} aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span
+                            className="readonly-lock"
+                            title="Only group admins or the expense owner can modify this entry"
+                          >
+                            <Lock size={14} aria-hidden="true" />
+                            <span>Locked</span>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

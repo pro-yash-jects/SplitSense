@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { ArrowRight, CheckCircle2, GitCompareArrows, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Copy, GitCompareArrows, Sparkles } from 'lucide-react';
 import { formatCents } from '../utils/currency.js';
 
 export function DebtGraphCard({
@@ -8,15 +8,27 @@ export function DebtGraphCard({
   onSelectMember,
   onSettleTransfer,
   onOpenCustomSettlement,
+  onCopySummary,
 }) {
   const [mode, setMode] = useState('simplified'); // 'simplified' | 'raw'
   const markerId = useId();
 
-  const { group, members, ledger } = dashboard;
+  const { group, members, ledger, myMembership } = dashboard;
   const { currency, currencyConfig } = group;
   const digits = currencyConfig?.minorUnitDigits ?? 2;
   const transfers = mode === 'simplified' ? ledger.simplifiedDebts : ledger.rawDebts;
   const balanceById = new Map(ledger.memberBalances.map((b) => [b.memberId, b]));
+  const canSettleAny = myMembership?.role === 'owner' || myMembership?.role === 'admin';
+  const canSettleSelf = myMembership?.role === 'member';
+
+  const canSettleTransfer = (transfer) => {
+    if (canSettleAny) return true;
+    if (!canSettleSelf) return false;
+    return (
+      transfer.fromMemberId === myMembership.memberId ||
+      transfer.toMemberId === myMembership.memberId
+    );
+  };
 
   // Radial node layout inside 480x280 SVG viewBox
   const width = 480;
@@ -36,28 +48,27 @@ export function DebtGraphCard({
     });
   });
 
-  const buildEdgeGeometry = (fromPos, toPos, edgeIndex) => {
+  const buildEdgeGeometry = (fromPos, toPos, edgeIndex, totalEdges) => {
     const dx = toPos.x - fromPos.x;
     const dy = toPos.y - fromPos.y;
     const dist = Math.hypot(dx, dy) || 1;
     const ux = dx / dist;
     const uy = dy / dist;
 
-    // Offset start and end to circle boundary
     const sx = fromPos.x + ux * (nodeRadius + 3);
     const sy = fromPos.y + uy * (nodeRadius + 3);
     const ex = toPos.x - ux * (nodeRadius + 8);
     const ey = toPos.y - uy * (nodeRadius + 8);
 
-    // Slight perpendicular curve offset so bidirectional or crossing lines stay distinct
     const curveSign = edgeIndex % 2 === 0 ? 1 : -1;
-    const bend = Math.min(28, dist * 0.14) * curveSign;
+    const bend = Math.min(34, dist * (0.14 + (edgeIndex % 3) * 0.04)) * curveSign;
     const mx = (sx + ex) / 2 - uy * bend;
     const my = (sy + ey) / 2 + ux * bend;
 
-    // Quadratic midpoint at t=0.5
-    const labelX = 0.25 * sx + 0.5 * mx + 0.25 * ex;
-    const labelY = 0.25 * sy + 0.5 * my + 0.25 * ey;
+    const t = totalEdges > 5 ? [0.36, 0.64, 0.48][edgeIndex % 3] : 0.5;
+    const oneMinusT = 1 - t;
+    const labelX = oneMinusT * oneMinusT * sx + 2 * oneMinusT * t * mx + t * t * ex;
+    const labelY = oneMinusT * oneMinusT * sy + 2 * oneMinusT * t * my + t * t * ey;
 
     return {
       path: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
@@ -102,7 +113,19 @@ export function DebtGraphCard({
             </button>
           </div>
 
-          {members.length >= 2 && (
+          {transfers.length > 0 && (
+            <button
+              type="button"
+              className="btn-ghost btn-sm icon-text-btn"
+              onClick={() => onCopySummary(transfers, mode)}
+              title="Copy payment summary to clipboard"
+            >
+              <Copy size={14} aria-hidden="true" />
+              <span>Copy Plan</span>
+            </button>
+          )}
+
+          {members.length >= 2 && myMembership?.role !== 'viewer' && (
             <button type="button" className="btn-secondary btn-sm" onClick={onOpenCustomSettlement}>
               Record Payment
             </button>
@@ -156,12 +179,11 @@ export function DebtGraphCard({
                 </marker>
               </defs>
 
-              {/* Edges */}
               {transfers.map((t, idx) => {
                 const fromPos = positions.get(t.fromMemberId);
                 const toPos = positions.get(t.toMemberId);
                 if (!fromPos || !toPos) return null;
-                const geom = buildEdgeGeometry(fromPos, toPos, idx);
+                const geom = buildEdgeGeometry(fromPos, toPos, idx, transfers.length);
                 const isRelated =
                   !focusedMemberId ||
                   t.fromMemberId === focusedMemberId ||
@@ -195,7 +217,6 @@ export function DebtGraphCard({
                 );
               })}
 
-              {/* Member Nodes */}
               {members.map((m) => {
                 const pos = positions.get(m.id);
                 if (!pos) return null;
@@ -251,14 +272,16 @@ export function DebtGraphCard({
                     <span className="transfer-amount tabular-nums">
                       {formatCents(t.amountCents, currency, digits)}
                     </span>
-                    <button
-                      type="button"
-                      className="btn-soft btn-sm"
-                      onClick={() => onSettleTransfer(t)}
-                      aria-label={`Settle ${formatCents(t.amountCents, currency, digits)} from ${t.fromName} to ${t.toName}`}
-                    >
-                      Settle Up
-                    </button>
+                    {canSettleTransfer(t) && (
+                      <button
+                        type="button"
+                        className="btn-soft btn-sm"
+                        onClick={() => onSettleTransfer(t)}
+                        aria-label={`Settle ${formatCents(t.amountCents, currency, digits)} from ${t.fromName} to ${t.toName}`}
+                      >
+                        Settle Up
+                      </button>
+                    )}
                   </div>
                 </li>
               );

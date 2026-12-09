@@ -1,11 +1,20 @@
-FROM node:22-alpine
+FROM node:22-slim AS builder
 
 WORKDIR /app
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends python3 make g++ && \
+    rm -rf /var/lib/apt/lists/*
 
 COPY package*.json ./
 RUN npm ci --omit=dev
 
-COPY index.js ./
+FROM node:22-slim
+
+WORKDIR /app
+
+COPY --from=builder /app/node_modules ./node_modules
+COPY package*.json index.js ./
 COPY src ./src
 
 RUN mkdir -p /app/data

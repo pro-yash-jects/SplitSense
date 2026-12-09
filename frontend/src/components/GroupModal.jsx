@@ -7,6 +7,7 @@ export function GroupModal({
   mode, // 'create' | 'edit' | 'delete'
   onClose,
   activeGroup,
+  canDelete = true,
   currencies,
   presets,
   onCreateGroup,
@@ -213,7 +214,7 @@ export function GroupModal({
         </div>
 
         <div className="modal-actions">
-          {mode === 'edit' && activeGroup && (
+          {mode === 'edit' && activeGroup && canDelete && (
             <button
               type="button"
               className="btn-danger-ghost"

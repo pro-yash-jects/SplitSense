@@ -8,6 +8,18 @@ export class AppError extends Error {
   }
 }
 
+export class UnauthorizedError extends AppError {
+  constructor(message = 'Authentication required') {
+    super(401, 'UNAUTHORIZED', message);
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = 'You do not have permission to perform this action') {
+    super(403, 'FORBIDDEN', message);
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = 'Resource not found') {
     super(404, 'NOT_FOUND', message);
@@ -23,6 +35,12 @@ export class ConflictError extends AppError {
 export class ValidationError extends AppError {
   constructor(message = 'Validation error', details = null) {
     super(400, 'VALIDATION_ERROR', message, details);
+  }
+}
+
+export class RateLimitError extends AppError {
+  constructor(message = 'Too many requests. Please try again later.') {
+    super(429, 'RATE_LIMITED', message);
   }
 }
 
@@ -48,7 +66,6 @@ export function errorHandler(err, req, res, next) {
     return next(err);
   }
 
-  // Handle malformed JSON bodies from express.json()
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({
       error: {

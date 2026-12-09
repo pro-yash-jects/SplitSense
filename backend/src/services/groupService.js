@@ -6,6 +6,20 @@ import {
 } from '../domain/money.js';
 import { computeGroupLedger } from '../domain/simplifier.js';
 import { ConflictError, NotFoundError, ValidationError } from '../middleware/errorHandler.js';
+import { generateInviteCode } from '../security/authCrypto.js';
+import {
+  assertCanCreateExpense,
+  assertCanCreateSettlement,
+  assertCanDeleteGroup,
+  assertCanDeleteSettlement,
+  assertCanManageMembers,
+  assertCanManageRecurring,
+  assertCanModifyExpense,
+  assertCanRemoveMember,
+  assertCanUpdateGroup,
+  assertCanUpdateMemberRole,
+  assertGroupMember,
+} from './authorization.js';
 
 const AVATAR_PALETTE = [
   '#4f46e5',
@@ -24,7 +38,8 @@ export const GROUP_PRESETS = {
   'tahoe-trip': {
     key: 'tahoe-trip',
     name: 'Lake Tahoe Weekend',
-    description: 'Cabin stay, carpool fuel, groceries & ski rentals — demonstrates graph simplification',
+    description:
+      'Cabin stay, carpool fuel, groceries & ski rentals — demonstrates graph simplification',
     currency: 'USD',
     members: ['Aarav', 'Maya', 'Liam', 'Sophia', 'Noah'],
     expenses: [
@@ -111,6 +126,18 @@ export const GROUP_PRESETS = {
         daysAgo: 1,
       },
     ],
+    recurring: [
+      {
+        paidBy: 'Aarav',
+        amount: 45.0,
+        description: 'Cabin Wi-Fi & trash pass',
+        category: 'Utilities & Rent',
+        splitType: 'equal',
+        participants: ['Aarav', 'Maya', 'Liam', 'Sophia', 'Noah'],
+        frequency: 'monthly',
+        daysAhead: 26,
+      },
+    ],
   },
   'goa-trip': {
     key: 'goa-trip',
@@ -157,6 +184,7 @@ export const GROUP_PRESETS = {
       },
     ],
     settlements: [],
+    recurring: [],
   },
   'apartment-4b': {
     key: 'apartment-4b',
@@ -198,6 +226,22 @@ export const GROUP_PRESETS = {
       },
     ],
     settlements: [],
+    recurring: [
+      {
+        paidBy: 'Elena',
+        amount: 2400.0,
+        description: 'Monthly apartment rent',
+        category: 'Utilities & Rent',
+        splitType: 'percentage',
+        splits: [
+          { name: 'Elena', value: 40 },
+          { name: 'Marcus', value: 30 },
+          { name: 'Priya', value: 30 },
+        ],
+        frequency: 'monthly',
+        daysAhead: 25,
+      },
+    ],
   },
 };
 
@@ -207,45 +251,99 @@ export class GroupService {
   }
 
   listPresets() {
-    return Object.values(GROUP_PRESETS).map(({ key, name, description, currency, members, expenses }) => ({
-      key,
-      name,
-      description,
-      currency,
-      memberCount: members.length,
-      expenseCount: expenses.length,
-    }));
+    return Object.values(GROUP_PRESETS).map(
+      ({ key, name, description, currency, members, expenses }) => ({
+        key,
+        name,
+        description,
+        currency,
+        memberCount: members.length,
+        expenseCount: expenses.length,
+      }),
+    );
   }
 
-  listGroups() {
-    return this.repo.listGroupsWithSummary();
+  listGroups(userId) {
+    return this.repo.listGroupsForUser(userId);
   }
 
-  ensureDemoSeeded() {
-    const existing = this.repo.listGroupsWithSummary();
-    if (existing.length > 0) return null;
-    return this.createGroupFromPreset('tahoe-trip');
-  }
+  ensureDemoSeeded(authService) {
+    const demoUsers = authService.ensureDemoUsers();
+    if (!demoUsers) return null;
 
-  createGroup({ name, description = '', currency = 'USD', preset }) {
-    if (preset) {
-      return this.createGroupFromPreset(preset, { nameOverride: name, descriptionOverride: description, currencyOverride: currency });
+    const existing = this.repo.listAllGroups();
+    if (existing.length === 0) {
+      return this.createGroupFromPreset('tahoe-trip', {
+        ownerUser: demoUsers.aarav,
+        coDemoUser: demoUsers.maya,
+      });
     }
+
+    // Backfill invite codes & demo ownership links on upgraded pre-auth volumes
+    this.repo.runInTransaction(() => {
+      for (const g of existing) {
+        if (!g.inviteCode) {
+          this.repo.updateGroup(g.id, {
+            inviteCode: generateInviteCode(),
+            createdByUserId: g.createdByUserId || demoUsers.aarav.id,
+          });
+        }
+        const members = this.repo.listMembers(g.id);
+        const hasAnyUser = members.some((m) => m.userId !== null);
+        if (!hasAnyUser && members.length > 0) {
+          const aaravMember = members.find((m) => m.name.toLowerCase() === 'aarav') || members[0];
+          this.repo.updateMember(g.id, aaravMember.id, {
+            userId: demoUsers.aarav.id,
+            role: 'owner',
+          });
+          const mayaMember = members.find((m) => m.name.toLowerCase() === 'maya');
+          if (mayaMember && mayaMember.id !== aaravMember.id) {
+            this.repo.updateMember(g.id, mayaMember.id, {
+              userId: demoUsers.maya.id,
+              role: 'member',
+            });
+          }
+        }
+      }
+    });
+    return null;
+  }
+
+  createGroup({ name, description = '', currency = 'USD', preset }, user) {
+    if (preset) {
+      return this.createGroupFromPreset(preset, {
+        nameOverride: name,
+        descriptionOverride: description,
+        currencyOverride: currency,
+        ownerUser: user,
+      });
+    }
+
     const cfg = getCurrencyConfig(currency);
-    return this.repo.runInTransaction(() => {
+    const groupId = this.repo.runInTransaction(() => {
       const group = this.repo.createGroup({
         name,
         description,
         currency: cfg.code,
+        inviteCode: generateInviteCode(),
+        createdByUserId: user.id,
+      });
+      this.repo.addMember(group.id, {
+        name: user.name,
+        avatarColor: AVATAR_PALETTE[0],
+        userId: user.id,
+        role: 'owner',
       });
       this.repo.addActivity(group.id, {
         action: 'GROUP_CREATED',
         entityType: 'group',
         entityId: group.id,
-        summary: `Created group "${group.name}" (${cfg.code})`,
+        summary: `${user.name} created group "${group.name}" (${cfg.code})`,
       });
-      return this.getGroupDashboard(group.id);
+      return group.id;
     });
+
+    return this.getGroupDashboard(groupId, user.id);
   }
 
   createGroupFromPreset(presetKey, overrides = {}) {
@@ -254,6 +352,8 @@ export class GroupService {
       throw new ValidationError(`Unknown preset "${presetKey}".`);
     }
 
+    const ownerUser = overrides.ownerUser || null;
+    const coDemoUser = overrides.coDemoUser || null;
     const groupName = overrides.nameOverride || preset.name;
     const groupDesc = overrides.descriptionOverride || preset.description;
     const currencyCfg = getCurrencyConfig(overrides.currencyOverride || preset.currency);
@@ -263,16 +363,63 @@ export class GroupService {
         name: groupName,
         description: groupDesc,
         currency: currencyCfg.code,
+        inviteCode: generateInviteCode(),
+        createdByUserId: ownerUser?.id || null,
       });
 
       const memberIdByName = new Map();
+      let ownerAssigned = false;
+
       preset.members.forEach((memberName, idx) => {
+        let userId = null;
+        let role = 'member';
+
+        if (ownerUser) {
+          if (
+            (ownerUser.email === 'aarav@splitsense.dev' && memberName === 'Aarav') ||
+            (!ownerAssigned && idx === 0 && ownerUser.email !== 'maya@splitsense.dev')
+          ) {
+            userId = ownerUser.id;
+            role = 'owner';
+            ownerAssigned = true;
+          }
+        }
+        if (!userId && coDemoUser && memberName === 'Maya') {
+          userId = coDemoUser.id;
+          role = 'member';
+        }
+        if (!userId && ownerUser && ownerUser.email === 'maya@splitsense.dev' && memberName === 'Maya') {
+          userId = ownerUser.id;
+          role = 'owner';
+          ownerAssigned = true;
+        }
+
         const created = this.repo.addMember(group.id, {
           name: memberName,
           avatarColor: AVATAR_PALETTE[idx % AVATAR_PALETTE.length],
+          userId,
+          role,
         });
         memberIdByName.set(memberName, created.id);
       });
+
+      // If preset members did not include creator (e.g. custom registered user loading preset), add creator as owner
+      if (ownerUser && !ownerAssigned) {
+        const existingByName = this.repo.getMemberByName(group.id, ownerUser.name);
+        if (existingByName) {
+          this.repo.updateMember(group.id, existingByName.id, {
+            userId: ownerUser.id,
+            role: 'owner',
+          });
+        } else {
+          this.repo.addMember(group.id, {
+            name: ownerUser.name,
+            avatarColor: AVATAR_PALETTE[preset.members.length % AVATAR_PALETTE.length],
+            userId: ownerUser.id,
+            role: 'owner',
+          });
+        }
+      }
 
       const nowMs = Date.now();
       for (const exp of preset.expenses) {
@@ -296,6 +443,7 @@ export class GroupService {
         const incurredAt = new Date(nowMs - (exp.daysAgo || 0) * 86400_000).toISOString();
         const createdExp = this.repo.createExpense(group.id, {
           paidByMemberId,
+          createdByUserId: ownerUser?.id || null,
           amountCents,
           description: exp.description,
           category: exp.category,
@@ -320,6 +468,7 @@ export class GroupService {
         const createdSettlement = this.repo.createSettlement(group.id, {
           fromMemberId: fromId,
           toMemberId: toId,
+          createdByUserId: ownerUser?.id || null,
           amountCents,
           method: st.method,
           note: st.note,
@@ -334,14 +483,101 @@ export class GroupService {
         });
       }
 
+      for (const rec of preset.recurring || []) {
+        const paidByMemberId = memberIdByName.get(rec.paidBy);
+        const amountCents = toMinorUnits(rec.amount, currencyCfg.minorUnitDigits);
+        const participantIds = (rec.participants || []).map((n) => memberIdByName.get(n));
+        const splits = (rec.splits || []).map((s) => ({
+          memberId: memberIdByName.get(s.name),
+          value: s.value,
+        }));
+        const nextDueAt = new Date(nowMs + (rec.daysAhead || 7) * 86400_000).toISOString();
+
+        this.repo.createRecurring(group.id, {
+          createdByUserId: ownerUser?.id || null,
+          paidByMemberId,
+          amountCents,
+          description: rec.description,
+          category: rec.category,
+          splitType: rec.splitType,
+          splitConfig: { participantIds, splits },
+          frequency: rec.frequency,
+          nextDueAt,
+        });
+      }
+
       return group.id;
     });
 
-    return this.getGroupDashboard(groupId);
+    if (ownerUser) {
+      return this.getGroupDashboard(groupId, ownerUser.id);
+    }
+    return this.repo.getGroupById(groupId);
   }
 
-  updateGroup(groupId, payload) {
+  joinGroupByInviteCode(inviteCode, user) {
+    return this.repo.runInTransaction(() => {
+      const group = this.repo.getGroupByInviteCode(inviteCode);
+      if (!group) {
+        throw new NotFoundError('Invalid invite code. Check the code and try again.');
+      }
+
+      const existingLink = this.repo.getMemberByUserId(group.id, user.id);
+      if (existingLink) {
+        return this.getGroupDashboard(group.id, user.id);
+      }
+
+      const existingByName = this.repo.getMemberByName(group.id, user.name);
+      if (existingByName && !existingByName.userId) {
+        this.repo.updateMember(group.id, existingByName.id, { userId: user.id });
+      } else {
+        const members = this.repo.listMembers(group.id);
+        let memberName = user.name;
+        if (this.repo.getMemberByName(group.id, memberName)) {
+          memberName = `${user.name} (${user.id})`;
+        }
+        this.repo.addMember(group.id, {
+          name: memberName,
+          avatarColor: AVATAR_PALETTE[members.length % AVATAR_PALETTE.length],
+          userId: user.id,
+          role: 'member',
+        });
+      }
+
+      this.repo.addActivity(group.id, {
+        action: 'MEMBER_JOINED',
+        entityType: 'member',
+        entityId: user.id,
+        summary: `${user.name} joined the group via invite code`,
+      });
+
+      return this.getGroupDashboard(group.id, user.id);
+    });
+  }
+
+  rotateInviteCode(groupId, userId) {
     const group = this.#requireGroup(groupId);
+    const members = this.repo.listMembers(groupId);
+    const actor = assertGroupMember(members, userId);
+    assertCanManageMembers(actor);
+
+    const newCode = generateInviteCode();
+    this.repo.updateGroup(group.id, { inviteCode: newCode });
+    this.repo.addActivity(group.id, {
+      action: 'INVITE_ROTATED',
+      entityType: 'group',
+      entityId: group.id,
+      summary: `${actor.name} rotated the group invite code`,
+    });
+    return this.getGroupDashboard(groupId, userId);
+  }
+
+  updateGroup(groupId, payload, userId) {
+    const group = this.#requireGroup(groupId);
+    const members = this.repo.listMembers(groupId);
+    const actor = assertGroupMember(members, userId);
+    assertCanUpdateGroup(actor);
+
     if (payload.currency) {
       getCurrencyConfig(payload.currency);
     }
@@ -350,23 +586,29 @@ export class GroupService {
       action: 'GROUP_UPDATED',
       entityType: 'group',
       entityId: group.id,
-      summary: `Updated group settings for "${updated.name}"`,
+      summary: `${actor.name} updated group settings for "${updated.name}"`,
     });
-    return this.getGroupDashboard(group.id);
+    return this.getGroupDashboard(group.id, userId);
   }
 
-  deleteGroup(groupId) {
+  deleteGroup(groupId, userId) {
     this.#requireGroup(groupId);
+    const members = this.repo.listMembers(groupId);
+    const actor = assertGroupMember(members, userId);
+    assertCanDeleteGroup(actor);
     return this.repo.deleteGroup(groupId);
   }
 
-  getGroupDashboard(groupId) {
+  getGroupDashboard(groupId, userId) {
     return this.repo.runInTransaction(() => {
       const group = this.#requireGroup(groupId);
-      const currency = getCurrencyConfig(group.currency);
       const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+
+      const currency = getCurrencyConfig(group.currency);
       const expenses = this.repo.listExpenses(groupId);
       const settlements = this.repo.listSettlements(groupId);
+      const recurring = this.repo.listRecurring(groupId);
       const activity = this.repo.listActivity(groupId, 40);
 
       const ledger = computeGroupLedger({ members, expenses, settlements });
@@ -377,9 +619,15 @@ export class GroupService {
           ...group,
           currencyConfig: currency,
         },
+        myMembership: {
+          memberId: actor.id,
+          role: actor.role,
+          name: actor.name,
+        },
         members,
         expenses,
         settlements,
+        recurring,
         ledger,
         categoryBreakdown,
         activity,
@@ -387,33 +635,91 @@ export class GroupService {
     });
   }
 
-  addMember(groupId, { name, avatarColor }) {
+  addMember(groupId, { name, email, role = 'member', avatarColor }, userId) {
     this.#requireGroup(groupId);
     return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      assertCanManageMembers(actor);
+
+      let linkedUser = null;
+      if (email) {
+        linkedUser = this.repo.getUserAuthByEmail(email);
+        if (!linkedUser) {
+          throw new NotFoundError(
+            `No registered SplitSense user found for "${email}". Leave email blank to add an offline participant, or share the group invite code.`,
+          );
+        }
+        const alreadyLinked = this.repo.getMemberByUserId(groupId, linkedUser.id);
+        if (alreadyLinked) {
+          throw new ConflictError(`${linkedUser.name} is already linked to this group.`);
+        }
+      }
+
       const existing = this.repo.getMemberByName(groupId, name);
       if (existing) {
         throw new ConflictError(`Member "${name}" already exists in this group.`);
       }
-      const currentMembers = this.repo.listMembers(groupId);
-      const color = avatarColor || AVATAR_PALETTE[currentMembers.length % AVATAR_PALETTE.length];
-      const member = this.repo.addMember(groupId, { name, avatarColor: color });
+
+      const color = avatarColor || AVATAR_PALETTE[members.length % AVATAR_PALETTE.length];
+      const member = this.repo.addMember(groupId, {
+        name,
+        avatarColor: color,
+        userId: linkedUser?.id || null,
+        role: linkedUser ? role : 'member',
+      });
       this.repo.addActivity(groupId, {
         action: 'MEMBER_ADDED',
         entityType: 'member',
         entityId: member.id,
-        summary: `Added member "${member.name}"`,
+        summary: `${actor.name} added member "${member.name}"${linkedUser ? ` (${member.role})` : ' (guest)'}`,
       });
       return member;
     });
   }
 
-  removeMember(groupId, memberId) {
+  updateMemberRole(groupId, memberId, { role }, userId) {
     this.#requireGroup(groupId);
     return this.repo.runInTransaction(() => {
-      const member = this.repo.getMemberById(groupId, memberId);
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      const target = members.find((m) => m.id === memberId);
+      if (!target) {
+        throw new NotFoundError('Member not found in this group.');
+      }
+      if (!target.userId) {
+        throw new ValidationError('Guest participants without linked accounts cannot hold elevated roles.');
+      }
+      assertCanUpdateMemberRole(actor, target, role);
+
+      if (target.role === 'owner' && role !== 'owner') {
+        const ownerCount = members.filter((m) => m.role === 'owner').length;
+        if (ownerCount <= 1) {
+          throw new ConflictError('Group must retain at least one owner.');
+        }
+      }
+
+      const updated = this.repo.updateMember(groupId, memberId, { role });
+      this.repo.addActivity(groupId, {
+        action: 'ROLE_UPDATED',
+        entityType: 'member',
+        entityId: memberId,
+        summary: `${actor.name} updated ${updated.name}'s role to ${role}`,
+      });
+      return updated;
+    });
+  }
+
+  removeMember(groupId, memberId, userId) {
+    this.#requireGroup(groupId);
+    return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      const member = members.find((m) => m.id === memberId);
       if (!member) {
         throw new NotFoundError('Member not found in this group.');
       }
+      assertCanRemoveMember(actor, member);
 
       const refs = this.repo.countMemberReferences(memberId);
       const totalRefs = refs.paidCount + refs.splitCount + refs.settlementCount;
@@ -428,94 +734,38 @@ export class GroupService {
         action: 'MEMBER_REMOVED',
         entityType: 'member',
         entityId: memberId,
-        summary: `Removed member "${member.name}"`,
+        summary: `${actor.name} removed member "${member.name}"`,
       });
       return true;
     });
   }
 
-  createExpense(groupId, payload) {
+  createExpense(groupId, payload, userId) {
     const group = this.#requireGroup(groupId);
     const currency = getCurrencyConfig(group.currency);
 
     return this.repo.runInTransaction(() => {
       const members = this.repo.listMembers(groupId);
-      const memberMap = new Map(members.map((m) => [m.id, m]));
-      const payer = memberMap.get(payload.paidByMemberId);
-      if (!payer) {
-        throw new ValidationError('Selected payer does not belong to this group.');
-      }
-      if (members.length < 1) {
-        throw new ValidationError('Add at least one member before logging expenses.');
-      }
+      const actor = assertGroupMember(members, userId);
+      assertCanCreateExpense(actor);
 
-      const amountCents =
-        payload.amountCents !== undefined
-          ? payload.amountCents
-          : toMinorUnits(payload.amount, currency.minorUnitDigits);
-
-      if (amountCents <= 0) {
-        throw new ValidationError('Expense amount must be greater than zero.');
-      }
-
-      const participantIds =
-        payload.participantIds && payload.participantIds.length > 0
-          ? payload.participantIds
-          : members.map((m) => m.id);
-
-      for (const pid of participantIds) {
-        if (!memberMap.has(pid)) {
-          throw new ValidationError(`Participant ID ${pid} does not belong to this group.`);
-        }
-      }
-      for (const s of payload.splits || []) {
-        if (!memberMap.has(s.memberId)) {
-          throw new ValidationError(`Split participant ID ${s.memberId} does not belong to this group.`);
-        }
-      }
-
-      const computedSplits = computeExpenseSplits({
-        amountCents,
-        splitType: payload.splitType || 'equal',
-        participantIds,
-        splits: payload.splits || [],
-        minorUnitDigits: currency.minorUnitDigits,
-      });
-
-      const incurredAt = normalizeIsoDate(payload.incurredAt);
-      const expense = this.repo.createExpense(groupId, {
-        paidByMemberId: payer.id,
-        amountCents,
-        description: payload.description,
-        category: payload.category || 'Other',
-        splitType: payload.splitType || 'equal',
-        incurredAt,
-        splits: computedSplits,
-      });
-
-      const displayAmt = fromMinorUnits(amountCents, currency.minorUnitDigits).toFixed(currency.minorUnitDigits);
-      this.repo.addActivity(groupId, {
-        action: 'EXPENSE_ADDED',
-        entityType: 'expense',
-        entityId: expense.id,
-        summary: `${payer.name} paid ${currency.symbol}${displayAmt} for "${expense.description}"`,
-      });
-
-      return expense;
+      return this.#insertExpenseInTx(groupId, currency, members, payload, userId);
     });
   }
 
-  updateExpense(groupId, expenseId, payload) {
+  updateExpense(groupId, expenseId, payload, userId) {
     const group = this.#requireGroup(groupId);
     const currency = getCurrencyConfig(group.currency);
 
     return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
       const existing = this.repo.getExpenseById(groupId, expenseId);
       if (!existing) {
         throw new NotFoundError('Expense not found.');
       }
+      assertCanModifyExpense(actor, existing, userId);
 
-      const members = this.repo.listMembers(groupId);
       const memberMap = new Map(members.map((m) => [m.id, m]));
       const payer = memberMap.get(payload.paidByMemberId);
       if (!payer) {
@@ -556,55 +806,65 @@ export class GroupService {
         paidByMemberId: payer.id,
         amountCents,
         description: payload.description,
+        notes: payload.notes ?? existing.notes ?? '',
         category: payload.category || 'Other',
         splitType: payload.splitType || 'equal',
         incurredAt,
         splits: computedSplits,
       });
 
-      const displayAmt = fromMinorUnits(amountCents, currency.minorUnitDigits).toFixed(currency.minorUnitDigits);
+      const displayAmt = fromMinorUnits(amountCents, currency.minorUnitDigits).toFixed(
+        currency.minorUnitDigits,
+      );
       this.repo.addActivity(groupId, {
         action: 'EXPENSE_UPDATED',
         entityType: 'expense',
         entityId: updated.id,
-        summary: `Updated "${updated.description}" (${currency.symbol}${displayAmt})`,
+        summary: `${actor.name} updated "${updated.description}" (${currency.symbol}${displayAmt})`,
       });
 
       return updated;
     });
   }
 
-  deleteExpense(groupId, expenseId) {
+  deleteExpense(groupId, expenseId, userId) {
     this.#requireGroup(groupId);
     return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
       const existing = this.repo.getExpenseById(groupId, expenseId);
       if (!existing) {
         throw new NotFoundError('Expense not found.');
       }
+      assertCanModifyExpense(actor, existing, userId);
+
       this.repo.deleteExpense(groupId, expenseId);
       this.repo.addActivity(groupId, {
         action: 'EXPENSE_DELETED',
         entityType: 'expense',
         entityId: expenseId,
-        summary: `Deleted expense "${existing.description}"`,
+        summary: `${actor.name} deleted expense "${existing.description}"`,
       });
       return true;
     });
   }
 
-  createSettlement(groupId, payload) {
+  createSettlement(groupId, payload, userId) {
     const group = this.#requireGroup(groupId);
     const currency = getCurrencyConfig(group.currency);
 
     return this.repo.runInTransaction(() => {
-      const fromMember = this.repo.getMemberById(groupId, payload.fromMemberId);
-      const toMember = this.repo.getMemberById(groupId, payload.toMemberId);
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      const fromMember = members.find((m) => m.id === payload.fromMemberId);
+      const toMember = members.find((m) => m.id === payload.toMemberId);
       if (!fromMember || !toMember) {
         throw new ValidationError('Both settlement members must belong to this group.');
       }
       if (fromMember.id === toMember.id) {
         throw new ValidationError('Payer and recipient must be different members.');
       }
+      assertCanCreateSettlement(actor, fromMember, toMember);
 
       const amountCents =
         payload.amountCents !== undefined
@@ -619,13 +879,16 @@ export class GroupService {
       const settlement = this.repo.createSettlement(groupId, {
         fromMemberId: fromMember.id,
         toMemberId: toMember.id,
+        createdByUserId: userId,
         amountCents,
         method: payload.method || 'Other',
         note: payload.note || '',
         settledAt,
       });
 
-      const displayAmt = fromMinorUnits(amountCents, currency.minorUnitDigits).toFixed(currency.minorUnitDigits);
+      const displayAmt = fromMinorUnits(amountCents, currency.minorUnitDigits).toFixed(
+        currency.minorUnitDigits,
+      );
       this.repo.addActivity(groupId, {
         action: 'SETTLEMENT_RECORDED',
         entityType: 'settlement',
@@ -637,31 +900,240 @@ export class GroupService {
     });
   }
 
-  deleteSettlement(groupId, settlementId) {
+  deleteSettlement(groupId, settlementId, userId) {
     this.#requireGroup(groupId);
     return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
       const existing = this.repo.getSettlementById(groupId, settlementId);
       if (!existing) {
         throw new NotFoundError('Settlement not found.');
       }
+      assertCanDeleteSettlement(actor, existing, userId);
+
       this.repo.deleteSettlement(groupId, settlementId);
       this.repo.addActivity(groupId, {
         action: 'SETTLEMENT_DELETED',
         entityType: 'settlement',
         entityId: settlementId,
-        summary: `Reverted settlement from ${existing.fromName} to ${existing.toName}`,
+        summary: `${actor.name} reverted settlement from ${existing.fromName} to ${existing.toName}`,
       });
       return true;
     });
   }
 
-  exportGroupCsv(groupId) {
-    const dashboard = this.getGroupDashboard(groupId);
+  // --- Recurring Bills ---
+  createRecurring(groupId, payload, userId) {
+    const group = this.#requireGroup(groupId);
+    const currency = getCurrencyConfig(group.currency);
+
+    return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      assertCanManageRecurring(actor);
+
+      const memberMap = new Map(members.map((m) => [m.id, m]));
+      const payer = memberMap.get(payload.paidByMemberId);
+      if (!payer) {
+        throw new ValidationError('Selected payer does not belong to this group.');
+      }
+
+      const amountCents =
+        payload.amountCents !== undefined
+          ? payload.amountCents
+          : toMinorUnits(payload.amount, currency.minorUnitDigits);
+
+      const participantIds =
+        payload.participantIds && payload.participantIds.length > 0
+          ? payload.participantIds
+          : members.map((m) => m.id);
+
+      // Validate split config up front
+      computeExpenseSplits({
+        amountCents,
+        splitType: payload.splitType || 'equal',
+        participantIds,
+        splits: payload.splits || [],
+        minorUnitDigits: currency.minorUnitDigits,
+      });
+
+      const nextDueAt = normalizeIsoDate(payload.nextDueAt);
+      const recurring = this.repo.createRecurring(groupId, {
+        createdByUserId: userId,
+        paidByMemberId: payer.id,
+        amountCents,
+        description: payload.description,
+        category: payload.category || 'Utilities & Rent',
+        splitType: payload.splitType || 'equal',
+        splitConfig: {
+          participantIds,
+          splits: payload.splits || [],
+        },
+        frequency: payload.frequency,
+        nextDueAt,
+      });
+
+      this.repo.addActivity(groupId, {
+        action: 'RECURRING_CREATED',
+        entityType: 'recurring',
+        entityId: recurring.id,
+        summary: `${actor.name} scheduled ${payload.frequency} bill "${recurring.description}"`,
+      });
+
+      return recurring;
+    });
+  }
+
+  updateRecurring(groupId, recurringId, payload, userId) {
+    this.#requireGroup(groupId);
+    return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      assertCanManageRecurring(actor);
+
+      const existing = this.repo.getRecurringById(groupId, recurringId);
+      if (!existing) {
+        throw new NotFoundError('Recurring expense schedule not found.');
+      }
+
+      const nextFields = { ...payload };
+      if (payload.nextDueAt) {
+        nextFields.nextDueAt = normalizeIsoDate(payload.nextDueAt);
+      }
+      return this.repo.updateRecurring(groupId, recurringId, nextFields);
+    });
+  }
+
+  deleteRecurring(groupId, recurringId, userId) {
+    this.#requireGroup(groupId);
+    return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      assertCanManageRecurring(actor);
+
+      const existing = this.repo.getRecurringById(groupId, recurringId);
+      if (!existing) {
+        throw new NotFoundError('Recurring expense schedule not found.');
+      }
+      this.repo.deleteRecurring(groupId, recurringId);
+      this.repo.addActivity(groupId, {
+        action: 'RECURRING_DELETED',
+        entityType: 'recurring',
+        entityId: recurringId,
+        summary: `${actor.name} deleted recurring bill "${existing.description}"`,
+      });
+      return true;
+    });
+  }
+
+  triggerRecurring(groupId, recurringId, userId) {
+    const group = this.#requireGroup(groupId);
+    const currency = getCurrencyConfig(group.currency);
+
+    return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      assertCanManageRecurring(actor);
+
+      const rec = this.repo.getRecurringById(groupId, recurringId);
+      if (!rec) {
+        throw new NotFoundError('Recurring expense schedule not found.');
+      }
+
+      const nowIso = new Date().toISOString();
+      const created = this.#insertExpenseInTx(
+        groupId,
+        currency,
+        members,
+        {
+          paidByMemberId: rec.paidByMemberId,
+          amountCents: rec.amountCents,
+          description: `${rec.description} (${rec.frequency})`,
+          notes: `Generated from recurring schedule #${rec.id}`,
+          category: rec.category,
+          splitType: rec.splitType,
+          participantIds: rec.splitConfig.participantIds,
+          splits: rec.splitConfig.splits,
+          incurredAt: nowIso,
+        },
+        userId,
+      );
+
+      const nextDueAt = advanceScheduleDate(rec.nextDueAt, rec.frequency);
+      this.repo.updateRecurring(groupId, rec.id, {
+        lastGeneratedAt: nowIso,
+        nextDueAt,
+      });
+
+      return created;
+    });
+  }
+
+  processDueRecurring(groupId, userId) {
+    const group = this.#requireGroup(groupId);
+    const currency = getCurrencyConfig(group.currency);
+
+    return this.repo.runInTransaction(() => {
+      const members = this.repo.listMembers(groupId);
+      const actor = assertGroupMember(members, userId);
+      assertCanManageRecurring(actor);
+
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const rules = this.repo.listRecurring(groupId);
+      let postedCount = 0;
+
+      for (const rec of rules) {
+        if (!rec.active) continue;
+        if (new Date(rec.nextDueAt).getTime() <= now.getTime()) {
+          this.#insertExpenseInTx(
+            groupId,
+            currency,
+            members,
+            {
+              paidByMemberId: rec.paidByMemberId,
+              amountCents: rec.amountCents,
+              description: `${rec.description} (${rec.frequency})`,
+              notes: `Auto-posted due bill (schedule #${rec.id})`,
+              category: rec.category,
+              splitType: rec.splitType,
+              participantIds: rec.splitConfig.participantIds,
+              splits: rec.splitConfig.splits,
+              incurredAt: nowIso,
+            },
+            userId,
+          );
+          const nextDueAt = advanceScheduleDate(rec.nextDueAt, rec.frequency);
+          this.repo.updateRecurring(groupId, rec.id, {
+            lastGeneratedAt: nowIso,
+            nextDueAt,
+          });
+          postedCount += 1;
+        }
+      }
+
+      return { postedCount };
+    });
+  }
+
+  exportGroupCsv(groupId, userId) {
+    const dashboard = this.getGroupDashboard(groupId, userId);
     const { group, expenses, settlements } = dashboard;
     const digits = group.currencyConfig.minorUnitDigits;
 
     const lines = [
-      ['Type', 'Date', 'Description / Note', 'Category / Method', 'Paid By / From', 'To / Split Mode', `Amount (${group.currency})`, 'Split Breakdown'].map(escapeCsv).join(','),
+      [
+        'Type',
+        'Date',
+        'Description / Note',
+        'Category / Method',
+        'Paid By / From',
+        'To / Split Mode',
+        `Amount (${group.currency})`,
+        'Split Breakdown',
+      ]
+        .map(escapeCsv)
+        .join(','),
     ];
 
     for (const exp of expenses) {
@@ -709,32 +1181,32 @@ export class GroupService {
     };
   }
 
-  // --- Legacy API Compatibility Layer ---
-  getOrCreateLegacyDefaultGroup() {
-    let group = this.repo.getFirstGroup();
+  // --- Legacy API Compatibility Layer (Authenticated & User-Scoped) ---
+  getOrCreateLegacyDefaultGroup(user) {
+    let group = this.repo.getFirstGroupForUser(user.id);
     if (!group) {
-      group = this.repo.createGroup({
-        name: 'Default Group',
-        description: 'Shared expenses workspace',
-        currency: 'USD',
-      });
+      const created = this.createGroup(
+        { name: 'Default Group', description: 'Shared expenses workspace', currency: 'USD' },
+        user,
+      );
+      return created.group;
     }
     return group;
   }
 
-  legacyGetMembers() {
-    const group = this.getOrCreateLegacyDefaultGroup();
+  legacyGetMembers(user) {
+    const group = this.getOrCreateLegacyDefaultGroup(user);
     return this.repo.listMembers(group.id).map((m) => m.name);
   }
 
-  legacyAddMember(name) {
-    const group = this.getOrCreateLegacyDefaultGroup();
-    this.addMember(group.id, { name });
+  legacyAddMember(name, user) {
+    const group = this.getOrCreateLegacyDefaultGroup(user);
+    this.addMember(group.id, { name }, user.id);
     return this.repo.listMembers(group.id).map((m) => m.name);
   }
 
-  legacyGetExpenses() {
-    const group = this.getOrCreateLegacyDefaultGroup();
+  legacyGetExpenses(user) {
+    const group = this.getOrCreateLegacyDefaultGroup(user);
     const cfg = getCurrencyConfig(group.currency);
     return this.repo.listExpenses(group.id).map((e) => ({
       id: e.id,
@@ -745,8 +1217,8 @@ export class GroupService {
     }));
   }
 
-  legacyAddExpense({ paidBy, amount, description }) {
-    const group = this.getOrCreateLegacyDefaultGroup();
+  legacyAddExpense({ paidBy, amount, description }, user) {
+    const group = this.getOrCreateLegacyDefaultGroup(user);
     const members = this.repo.listMembers(group.id);
     if (members.length < 2) {
       throw new ValidationError('Need at least 2 members to share expenses.');
@@ -755,13 +1227,17 @@ export class GroupService {
     if (!payer) {
       throw new ValidationError(`Member "${paidBy}" does not exist.`);
     }
-    const exp = this.createExpense(group.id, {
-      paidByMemberId: payer.id,
-      amount,
-      description: description || 'Shared expense',
-      splitType: 'equal',
-      participantIds: members.map((m) => m.id),
-    });
+    const exp = this.createExpense(
+      group.id,
+      {
+        paidByMemberId: payer.id,
+        amount,
+        description: description || 'Shared expense',
+        splitType: 'equal',
+        participantIds: members.map((m) => m.id),
+      },
+      user.id,
+    );
     const cfg = getCurrencyConfig(group.currency);
     return {
       id: exp.id,
@@ -772,10 +1248,10 @@ export class GroupService {
     };
   }
 
-  legacyGetDebts(memberName = null) {
-    const group = this.getOrCreateLegacyDefaultGroup();
+  legacyGetDebts(user, memberName = null) {
+    const group = this.getOrCreateLegacyDefaultGroup(user);
     const cfg = getCurrencyConfig(group.currency);
-    const dashboard = this.getGroupDashboard(group.id);
+    const dashboard = this.getGroupDashboard(group.id, user.id);
     const formatted = dashboard.ledger.simplifiedDebts.map((t) => ({
       ower: t.fromName,
       receiver: t.toName,
@@ -785,6 +1261,72 @@ export class GroupService {
     return formatted.filter((d) => d.ower === memberName || d.receiver === memberName);
   }
 
+  #insertExpenseInTx(groupId, currency, members, payload, userId) {
+    const memberMap = new Map(members.map((m) => [m.id, m]));
+    const payer = memberMap.get(payload.paidByMemberId);
+    if (!payer) {
+      throw new ValidationError('Selected payer does not belong to this group.');
+    }
+
+    const amountCents =
+      payload.amountCents !== undefined
+        ? payload.amountCents
+        : toMinorUnits(payload.amount, currency.minorUnitDigits);
+
+    if (amountCents <= 0) {
+      throw new ValidationError('Expense amount must be greater than zero.');
+    }
+
+    const participantIds =
+      payload.participantIds && payload.participantIds.length > 0
+        ? payload.participantIds
+        : members.map((m) => m.id);
+
+    for (const pid of participantIds) {
+      if (!memberMap.has(pid)) {
+        throw new ValidationError(`Participant ID ${pid} does not belong to this group.`);
+      }
+    }
+    for (const s of payload.splits || []) {
+      if (!memberMap.has(s.memberId)) {
+        throw new ValidationError(`Split participant ID ${s.memberId} does not belong to this group.`);
+      }
+    }
+
+    const computedSplits = computeExpenseSplits({
+      amountCents,
+      splitType: payload.splitType || 'equal',
+      participantIds,
+      splits: payload.splits || [],
+      minorUnitDigits: currency.minorUnitDigits,
+    });
+
+    const incurredAt = normalizeIsoDate(payload.incurredAt);
+    const expense = this.repo.createExpense(groupId, {
+      paidByMemberId: payer.id,
+      createdByUserId: userId,
+      amountCents,
+      description: payload.description,
+      notes: payload.notes || '',
+      category: payload.category || 'Other',
+      splitType: payload.splitType || 'equal',
+      incurredAt,
+      splits: computedSplits,
+    });
+
+    const displayAmt = fromMinorUnits(amountCents, currency.minorUnitDigits).toFixed(
+      currency.minorUnitDigits,
+    );
+    this.repo.addActivity(groupId, {
+      action: 'EXPENSE_ADDED',
+      entityType: 'expense',
+      entityId: expense.id,
+      summary: `${payer.name} paid ${currency.symbol}${displayAmt} for "${expense.description}"`,
+    });
+
+    return expense;
+  }
+
   #requireGroup(groupId) {
     const group = this.repo.getGroupById(groupId);
     if (!group) {
@@ -792,6 +1334,18 @@ export class GroupService {
     }
     return group;
   }
+}
+
+function advanceScheduleDate(isoDate, frequency) {
+  const dt = new Date(isoDate);
+  if (frequency === 'weekly') {
+    dt.setUTCDate(dt.getUTCDate() + 7);
+  } else if (frequency === 'biweekly') {
+    dt.setUTCDate(dt.getUTCDate() + 14);
+  } else {
+    dt.setUTCMonth(dt.getUTCMonth() + 1);
+  }
+  return dt.toISOString();
 }
 
 function computeCategoryBreakdown(expenses, totalSpendCents) {
@@ -826,8 +1380,10 @@ function escapeCsv(val) {
 }
 
 function slugify(text) {
-  return String(text || 'group')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '') || 'group';
+  return (
+    String(text || 'group')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'group'
+  );
 }

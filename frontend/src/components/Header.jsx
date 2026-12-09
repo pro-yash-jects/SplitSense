@@ -1,17 +1,35 @@
-import { Download, FolderPlus, Plus, Settings2 } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Download,
+  FolderPlus,
+  LogOut,
+  Plus,
+  Settings2,
+  Ticket,
+} from 'lucide-react';
 import { ThemeToggle } from './ThemeToggle.jsx';
 import { api } from '../api/client.js';
 
 export function Header({
+  user,
+  myRole,
+  demoEnabled,
   groups,
   activeGroupId,
   onSelectGroup,
   onOpenNewGroup,
+  onOpenJoinGroup,
   onOpenGroupSettings,
   onOpenAddExpense,
+  onSwitchDemo,
+  onLogout,
   apiHealthy,
   hasActiveGroup,
 }) {
+  const canManageGroup = myRole === 'owner' || myRole === 'admin';
+  const canWriteLedger = myRole && myRole !== 'viewer';
+  const nextDemoTarget = user?.email === 'aarav@splitsense.dev' ? 'maya' : 'aarav';
+
   return (
     <header className="app-header">
       <div className="header-inner">
@@ -46,63 +64,110 @@ export function Header({
         </div>
 
         <nav className="header-controls" aria-label="Workspace controls">
-          {groups.length > 0 && (
-            <div className="group-picker">
-              <label htmlFor="group-switcher" className="visually-hidden">
-                Active workspace group
-              </label>
-              <select
-                id="group-switcher"
-                value={activeGroupId ?? ''}
-                onChange={(e) => onSelectGroup(Number(e.target.value))}
-                className="group-select"
-              >
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} ({g.currency})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <button
-            type="button"
-            className="btn-secondary icon-text-btn"
-            onClick={onOpenNewGroup}
-          >
-            <FolderPlus size={16} aria-hidden="true" />
-            <span>New Group</span>
-          </button>
-
-          {hasActiveGroup && (
+          {user && (
             <>
+              {groups.length > 0 && (
+                <div className="group-picker">
+                  <label htmlFor="group-switcher" className="visually-hidden">
+                    Active workspace group
+                  </label>
+                  <select
+                    id="group-switcher"
+                    value={activeGroupId ?? ''}
+                    onChange={(e) => onSelectGroup(Number(e.target.value))}
+                    className="group-select"
+                  >
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name} ({g.currency})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="btn-secondary icon-text-btn"
+                onClick={onOpenNewGroup}
+              >
+                <FolderPlus size={16} aria-hidden="true" />
+                <span className="hide-sm">New Group</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn-ghost icon-text-btn"
+                onClick={onOpenJoinGroup}
+                title="Join group with invite code"
+              >
+                <Ticket size={16} aria-hidden="true" />
+                <span className="hide-md">Join Code</span>
+              </button>
+
+              {hasActiveGroup && (
+                <>
+                  {canManageGroup && (
+                    <button
+                      type="button"
+                      className="btn-ghost icon-btn"
+                      onClick={onOpenGroupSettings}
+                      aria-label="Group settings"
+                      title="Group settings"
+                    >
+                      <Settings2 size={17} aria-hidden="true" />
+                    </button>
+                  )}
+
+                  <a
+                    href={api.getExportCsvUrl(activeGroupId)}
+                    className="btn-ghost icon-text-btn link-btn"
+                    download
+                  >
+                    <Download size={16} aria-hidden="true" />
+                    <span className="hide-md">CSV</span>
+                  </a>
+
+                  {canWriteLedger && (
+                    <button
+                      type="button"
+                      className="btn-primary icon-text-btn"
+                      onClick={onOpenAddExpense}
+                    >
+                      <Plus size={16} aria-hidden="true" />
+                      <span>Add Expense</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              <div className="user-menu-pill">
+                <span className="user-name-txt">{user.name}</span>
+                {myRole && <span className={`role-badge role-${myRole}`}>{myRole}</span>}
+              </div>
+
+              {user.isDemo && demoEnabled && (
+                <button
+                  type="button"
+                  className="btn-soft btn-sm icon-text-btn"
+                  onClick={() => onSwitchDemo(nextDemoTarget)}
+                  title={`Switch demo user to ${nextDemoTarget === 'maya' ? 'Maya (Member)' : 'Aarav (Owner)'}`}
+                >
+                  <ArrowLeftRight size={14} aria-hidden="true" />
+                  <span className="hide-md">
+                    Switch to {nextDemoTarget === 'maya' ? 'Maya' : 'Aarav'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="btn-ghost icon-btn"
-                onClick={onOpenGroupSettings}
-                aria-label="Group settings"
-                title="Group settings"
+                onClick={onLogout}
+                aria-label="Sign out"
+                title="Sign out"
               >
-                <Settings2 size={17} aria-hidden="true" />
-              </button>
-
-              <a
-                href={api.getExportCsvUrl(activeGroupId)}
-                className="btn-ghost icon-text-btn link-btn"
-                download
-              >
-                <Download size={16} aria-hidden="true" />
-                <span className="hide-md">Export CSV</span>
-              </a>
-
-              <button
-                type="button"
-                className="btn-primary icon-text-btn"
-                onClick={onOpenAddExpense}
-              >
-                <Plus size={16} aria-hidden="true" />
-                <span>Add Expense</span>
+                <LogOut size={16} aria-hidden="true" />
               </button>
             </>
           )}

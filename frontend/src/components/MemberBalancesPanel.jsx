@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Trash2, UserPlus } from 'lucide-react';
+import { Copy, RefreshCw, Trash2, UserPlus } from 'lucide-react';
 import { formatCents, formatSignedCents } from '../utils/currency.js';
 
 export function MemberBalancesPanel({
@@ -7,15 +7,24 @@ export function MemberBalancesPanel({
   focusedMemberId,
   onSelectMember,
   onAddMember,
+  onUpdateMemberRole,
   onRemoveMember,
+  onRotateInvite,
+  onCopyInvite,
 }) {
   const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState('member');
   const [submitting, setSubmitting] = useState(false);
   const [nameError, setNameError] = useState('');
 
-  const { group, members, ledger } = dashboard;
+  const { group, members, ledger, myMembership } = dashboard;
   const { currency, currencyConfig } = group;
   const digits = currencyConfig?.minorUnitDigits ?? 2;
+  const canManageMembers = myMembership?.role === 'owner' || myMembership?.role === 'admin';
+  const isOwner = myMembership?.role === 'owner';
+
+  const memberMetaById = new Map(members.map((m) => [m.id, m]));
 
   const maxAbsNet = Math.max(
     1,
@@ -43,8 +52,10 @@ export function MemberBalancesPanel({
     setSubmitting(true);
     setNameError('');
     try {
-      await onAddMember(trimmed);
+      await onAddMember({ name: trimmed, email: email.trim() || undefined, role });
       setName('');
+      setEmail('');
+      setRole('member');
     } catch (err) {
       setNameError(err.message);
     } finally {
@@ -57,41 +68,101 @@ export function MemberBalancesPanel({
       <div className="card-header">
         <div>
           <h2 id="members-balances-heading" className="card-title">
-            Member Net Balances
+            Members, Roles &amp; Balances
           </h2>
           <p className="card-subtitle">Click a member to inspect individual position</p>
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="inline-add-form" noValidate>
-        <div className="inline-input-wrap">
-          <label htmlFor="new-member-name" className="visually-hidden">
-            New member name
-          </label>
-          <input
-            id="new-member-name"
-            type="text"
-            placeholder="Add member (e.g., Jordan)"
-            value={name}
-            maxLength={50}
-            aria-invalid={nameError ? 'true' : 'false'}
-            aria-describedby={nameError ? 'new-member-err' : undefined}
-            onChange={(e) => {
-              setName(e.target.value);
-              if (nameError) setNameError('');
-            }}
-          />
+      {group.inviteCode && (
+        <div className="invite-box">
+          <div>
+            <span className="stat-lbl">Group Invite Code</span>
+            <div className="invite-code-val mono">{group.inviteCode}</div>
+          </div>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn-soft btn-sm icon-text-btn"
+              onClick={() => onCopyInvite(group.inviteCode)}
+            >
+              <Copy size={13} aria-hidden="true" />
+              <span>Copy</span>
+            </button>
+            {canManageMembers && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Rotate invite code"
+                title="Generate new invite code"
+                onClick={onRotateInvite}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {canManageMembers && (
+        <form onSubmit={handleSubmit} className="add-member-stack" noValidate>
+          <div className="inline-add-form">
+            <div className="inline-input-wrap">
+              <label htmlFor="new-member-name" className="visually-hidden">
+                New member name
+              </label>
+              <input
+                id="new-member-name"
+                type="text"
+                placeholder="Add member (e.g., Jordan)"
+                value={name}
+                maxLength={50}
+                aria-invalid={nameError ? 'true' : 'false'}
+                aria-describedby={nameError ? 'new-member-err' : undefined}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (nameError) setNameError('');
+                }}
+              />
+            </div>
+            <button type="submit" className="btn-primary icon-text-btn" disabled={submitting}>
+              <UserPlus size={16} aria-hidden="true" />
+              <span>{submitting ? 'Adding…' : 'Add'}</span>
+            </button>
+          </div>
+          <div className="member-link-row">
+            <label htmlFor="new-member-email" className="visually-hidden">
+              Optional user email to link account
+            </label>
+            <input
+              id="new-member-email"
+              type="email"
+              placeholder="Optional: registered user email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+            <label htmlFor="new-member-role" className="visually-hidden">
+              Member role
+            </label>
+            <select
+              id="new-member-role"
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              disabled={!email.trim()}
+              title={email.trim() ? 'Role for linked user' : 'Enter a user email to assign RBAC role'}
+            >
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+              <option value="viewer">Viewer</option>
+            </select>
+          </div>
           {nameError && (
             <div id="new-member-err" className="field-error">
               {nameError}
             </div>
           )}
-        </div>
-        <button type="submit" className="btn-primary icon-text-btn" disabled={submitting}>
-          <UserPlus size={16} aria-hidden="true" />
-          <span>{submitting ? 'Adding…' : 'Add'}</span>
-        </button>
-      </form>
+        </form>
+      )}
 
       {members.length === 0 ? (
         <div className="empty-state">
@@ -100,13 +171,21 @@ export function MemberBalancesPanel({
       ) : (
         <ul className="member-balance-list">
           {ledger.memberBalances.map((b) => {
+            const meta = memberMetaById.get(b.memberId);
             const isSelected = focusedMemberId === b.memberId;
+            const isMe = myMembership?.memberId === b.memberId;
             const barWidth = Math.round((Math.abs(b.netCents) / maxAbsNet) * 100);
             const hasActivity =
               b.expensesPaidCount > 0 ||
               b.expensesParticipatedCount > 0 ||
               b.settlementsPaidCents > 0 ||
               b.settlementsReceivedCents > 0;
+            const canEditRole =
+              canManageMembers &&
+              meta?.userId &&
+              !isMe &&
+              (isOwner || meta.role !== 'owner');
+            const canDelete = canManageMembers && !hasActivity && meta?.role !== 'owner';
 
             return (
               <li
@@ -128,7 +207,15 @@ export function MemberBalancesPanel({
                   </span>
                   <div className="member-info-col">
                     <div className="member-name-row">
-                      <span className="member-name">{b.name}</span>
+                      <span className="member-name-tags">
+                        <span className="member-name">{b.name}</span>
+                        {isMe && <span className="you-tag">You</span>}
+                        {meta?.userId ? (
+                          <span className={`role-badge role-${meta.role}`}>{meta.role}</span>
+                        ) : (
+                          <span className="role-badge role-guest">guest</span>
+                        )}
+                      </span>
                       <span
                         className={`net-pill tabular-nums ${
                           b.netCents > 0 ? 'pos' : b.netCents < 0 ? 'neg' : 'zero'
@@ -148,7 +235,21 @@ export function MemberBalancesPanel({
                   </div>
                 </button>
 
-                {!hasActivity && (
+                {canEditRole && (
+                  <select
+                    aria-label={`Role for ${b.name}`}
+                    className="role-inline-select"
+                    value={meta.role}
+                    onChange={(e) => onUpdateMemberRole(b.memberId, e.target.value)}
+                  >
+                    {isOwner && <option value="owner">owner</option>}
+                    <option value="admin">admin</option>
+                    <option value="member">member</option>
+                    <option value="viewer">viewer</option>
+                  </select>
+                )}
+
+                {canDelete && (
                   <button
                     type="button"
                     className="icon-btn danger-hover"

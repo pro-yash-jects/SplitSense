@@ -24,6 +24,7 @@ export function ExpenseModal({
   const [paidByMemberId, setPaidByMemberId] = useState('');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
+  const [notes, setNotes] = useState('');
   const [category, setCategory] = useState('Other');
   const [incurredDate, setIncurredDate] = useState('');
   const [splitType, setSplitType] = useState('equal');
@@ -41,6 +42,7 @@ export function ExpenseModal({
       setPaidByMemberId(String(editingExpense.paidByMemberId));
       setAmount(fromMinorUnits(editingExpense.amountCents, digits).toFixed(digits));
       setDescription(editingExpense.description);
+      setNotes(editingExpense.notes || '');
       setCategory(editingExpense.category || 'Other');
       setIncurredDate(editingExpense.incurredAt.slice(0, 10));
       setSplitType(editingExpense.splitType || 'equal');
@@ -59,6 +61,7 @@ export function ExpenseModal({
       setPaidByMemberId(members[0] ? String(members[0].id) : '');
       setAmount('');
       setDescription('');
+      setNotes('');
       setCategory(categories[0] || 'Other');
       setIncurredDate(new Date().toISOString().slice(0, 10));
       setSplitType('equal');
@@ -149,6 +152,7 @@ export function ExpenseModal({
       paidByMemberId: Number(paidByMemberId),
       amount: parsedAmount,
       description: description.trim(),
+      notes: notes.trim(),
       category,
       splitType,
       incurredAt: incurredDate ? new Date(`${incurredDate}T12:00:00Z`).toISOString() : undefined,
@@ -231,19 +235,33 @@ export function ExpenseModal({
           </div>
         </div>
 
-        <div className="field">
-          <label htmlFor="exp-description">
-            Description <span aria-hidden="true">*</span>
-          </label>
-          <input
-            id="exp-description"
-            type="text"
-            placeholder="e.g., Lakefront cabin groceries"
-            maxLength={160}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            required
-          />
+        <div className="form-grid-2">
+          <div className="field">
+            <label htmlFor="exp-description">
+              Description <span aria-hidden="true">*</span>
+            </label>
+            <input
+              id="exp-description"
+              type="text"
+              placeholder="e.g., Lakefront cabin groceries"
+              maxLength={160}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="exp-notes">Notes / Receipt Ref (optional)</label>
+            <input
+              id="exp-notes"
+              type="text"
+              placeholder="e.g., Invoice #204"
+              maxLength={300}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
         </div>
 
         <div className="form-grid-2">

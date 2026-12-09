@@ -3,12 +3,23 @@ import { formatCents } from '../utils/currency.js';
 
 export function ActivityAndSettlements({
   dashboard,
+  user,
   onOpenSettlementModal,
   onDeleteSettlement,
 }) {
-  const { group, settlements, activity, members } = dashboard;
+  const { group, settlements, activity, members, myMembership } = dashboard;
   const { currency, currencyConfig } = group;
   const digits = currencyConfig?.minorUnitDigits ?? 2;
+
+  const canCreate = myMembership?.role && myMembership.role !== 'viewer';
+  const canRevert = (settlement) => {
+    if (!myMembership || myMembership.role === 'viewer') return false;
+    if (myMembership.role === 'owner' || myMembership.role === 'admin') return true;
+    return (
+      settlement.createdByUserId === user?.id ||
+      settlement.fromMemberId === myMembership.memberId
+    );
+  };
 
   return (
     <div className="two-col-grid">
@@ -20,7 +31,7 @@ export function ActivityAndSettlements({
             </h2>
             <p className="card-subtitle">Payments already made between members</p>
           </div>
-          {members.length >= 2 && (
+          {members.length >= 2 && canCreate && (
             <button
               type="button"
               className="btn-primary btn-sm icon-text-btn"
@@ -60,15 +71,17 @@ export function ActivityAndSettlements({
                   <strong className="tabular-nums creditor-text">
                     {formatCents(s.amountCents, currency, digits)}
                   </strong>
-                  <button
-                    type="button"
-                    className="icon-btn danger-hover"
-                    aria-label={`Revert settlement from ${s.fromName} to ${s.toName}`}
-                    title="Revert settlement"
-                    onClick={() => onDeleteSettlement(s)}
-                  >
-                    <RotateCcw size={15} aria-hidden="true" />
-                  </button>
+                  {canRevert(s) && (
+                    <button
+                      type="button"
+                      className="icon-btn danger-hover"
+                      aria-label={`Revert settlement from ${s.fromName} to ${s.toName}`}
+                      title="Revert settlement"
+                      onClick={() => onDeleteSettlement(s)}
+                    >
+                      <RotateCcw size={15} aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               </li>
             ))}
